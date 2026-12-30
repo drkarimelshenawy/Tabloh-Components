@@ -1,0 +1,50 @@
+name: Stage verified 1.3.0 baseline components
+on:
+  push:
+    branches: [staging/altabloh-130]
+    paths: ['.github/workflows/stage-1030000.yml']
+permissions:
+  contents: write
+jobs:
+  stage:
+    if: github.repository == 'drkarimelshenawy/Tabloh-Components'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Copy immutable candidate assets and verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=https://github.com/drkarimelshenawy/3al-Tabloh/releases/download/v1.3.0-candidate
+          repo=drkarimelshenawy/Tabloh-Components
+          tag=v1030000
+          mkdir assets
+          curl -fsSL --retry 3 "$source/CANDIDATE-SHA256SUMS.txt" -o sums.txt
+          echo 'd0438cd8f77489bd25b4f91c391165203da4dca1e1b0b36364366641623d680c  sums.txt' | sha256sum -c
+          grep '  github-components/' sums.txt | sed 's|  github-components/|  assets/|' > selected.txt
+          test "$(wc -l < selected.txt)" = 18
+          while read -r hash name; do
+            curl -fsSL --retry 3 "$source/${name#assets/}" -o "$name"
+          done < selected.txt
+          sha256sum -c selected.txt
+          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+            echo 'STOP: target tag already exists; no overwrite'; exit 1
+          fi
+          gh release create "$tag" -R "$repo" --target 93236eaebf646dd82366d444f6e4d57129f79778 --draft --latest=false --title 'Tabloh 1.3.0 / 1030000 components' --notes 'Six original signed APKs and twelve signed catalog assets from 3al-Tabloh candidate run 52804286834. Version-specific staging; no AppCore policy change.'
+          gh release upload "$tag" -R "$repo" assets/*
+          rid=$(gh api --paginate "repos/$repo/releases" --jq '.[] | select(.tag_name=="v1030000") | .id')
+          gh api "repos/$repo/releases/$rid" > release.json
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          files=list(pathlib.Path('assets').glob('*'))
+          a={x['name']:x for x in json.load(open('release.json'))['assets']}
+          assert len(files)==18 and set(a)=={p.name for p in files}
+          for p in files:
+              assert a[p.name]['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+              assert a[p.name]['size']==p.stat().st_size
+          PY
+          gh release edit "$tag" -R "$repo" --draft=false --latest=false
+          while read -r hash name; do
+            curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/${name#assets/}" -o "$name"
+          done < selected.txt
+          sha256sum -c selected.txt
